@@ -273,6 +273,12 @@ abstract contract SocketDst is SocketBase {
      * This function assumes localPlug_ will have code while executing. As the message
      * execution failure is not blocking the system, it is not necessary to check if
      * code exists in the given address.
+     *
+     * The plug call is wrapped in try/catch so a destination-side revert does not
+     * roll back the whole execute() call: the message stays consumed
+     * (messageExecuted was set before verification) and the failure is recorded
+     * via ExecutionFailed / ExecutionFailedBytes instead of leaving the message
+     * retryable forever with no terminal state.
      */
     function _execute(
         address executor_,
@@ -282,17 +288,25 @@ abstract contract SocketDst is SocketBase {
         ISocket.MessageDetails memory messageDetails_
     ) internal {
         // NOTE: external un-trusted call
-        IPlug(localPlug_).inbound{gas: executionGasLimit_, value: msg.value}(
-            remoteChainSlug_,
-            messageDetails_.payload
-        );
-
-        executionManager__.updateExecutionFees(
-            executor_,
-            uint128(messageDetails_.executionFee),
-            messageDetails_.msgId
-        );
-        emit ExecutionSuccess(messageDetails_.msgId);
+        try
+            IPlug(localPlug_).inbound{
+                gas: executionGasLimit_,
+                value: msg.value
+            }(remoteChainSlug_, messageDetails_.payload)
+        {
+            executionManager__.updateExecutionFees(
+                executor_,
+                uint128(messageDetails_.executionFee),
+                messageDetails_.msgId
+            );
+            emit ExecutionSuccess(messageDetails_.msgId);
+        } catch Error(string memory reason) {
+            // catch failing revert() and require()
+            emit ExecutionFailed(messageDetails_.msgId, reason);
+        } catch (bytes memory reason) {
+            // catch failing assert() and custom errors
+            emit ExecutionFailedBytes(messageDetails_.msgId, reason);
+        }
     }
 
     /**
