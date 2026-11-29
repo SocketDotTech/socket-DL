@@ -66,6 +66,25 @@ interface ISocket {
     event ExecutionSuccess(bytes32 msgId);
 
     /**
+     * @notice emits when the destination plug reverts during message execution
+     * @dev the message is still consumed (messageExecuted stays true) so a
+     * failing plug cannot block the message lifecycle or be retried forever
+     * @param msgId msg id which failed execution
+     * @param result revert reason string returned by the plug
+     */
+    event ExecutionFailed(bytes32 msgId, string result);
+
+    /**
+     * @notice emits when the destination plug reverts during message execution
+     * with non-string revert data (e.g. a custom error)
+     * @dev the message is still consumed (messageExecuted stays true) so a
+     * failing plug cannot block the message lifecycle or be retried forever
+     * @param msgId msg id which failed execution
+     * @param result raw revert data returned by the plug
+     */
+    event ExecutionFailedBytes(bytes32 msgId, bytes result);
+
+    /**
      * @notice emits the config set by a plug for a remoteChainSlug
      * @param plug address of plug on current chain
      * @param siblingChainSlug sibling chain slug

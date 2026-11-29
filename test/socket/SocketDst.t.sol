@@ -453,6 +453,119 @@ contract SocketDstTest is Setup {
         );
     }
 
+    /**
+     * @notice Regression test for #437: a destination plug revert must not
+     * revert the whole execute() call. The message lands in a failed
+     * terminal state (messageExecuted stays true, ExecutionFailedBytes
+     * emitted) and cannot be retried.
+     */
+    function testExecuteMessageWithFailingPlug() external {
+        uint256 amount = 100;
+        bytes memory payload = abi.encode(
+            keccak256("OP_SUB"),
+            amount,
+            _plugOwner
+        );
+        bytes memory proof = abi.encode(0);
+        address capacitor = address(_a.configs__[index].capacitor__);
+
+        uint256 executionFee;
+        {
+            (uint256 switchboardFees, uint256 verificationFee) = _a
+                .configs__[index]
+                .switchboard__
+                .getMinFees(_b.chainSlug);
+
+            uint256 socketFees;
+            (executionFee, socketFees) = _a
+                .executionManager__
+                .getExecutionTransmissionMinFees(
+                    _minMsgGasLimit,
+                    100,
+                    bytes32(0),
+                    _transmissionParams,
+                    _b.chainSlug,
+                    address(_a.transmitManager__)
+                );
+
+            uint256 value = switchboardFees +
+                socketFees +
+                verificationFee +
+                executionFee;
+
+            // executionFees to be recomputed which is totalValue - (socketFees + switchboardFees)
+            // verificationOverheadFees also should go to Executor, hence we do the additional computation below
+            executionFee = verificationFee + executionFee;
+
+            hoax(_plugOwner);
+            srcCounter__.remoteSubOperation{value: value}(
+                _b.chainSlug,
+                amount,
+                _minMsgGasLimit,
+                bytes32(0),
+                bytes32(0)
+            );
+        }
+
+        bytes32 msgId = _packMessageId(_a.chainSlug, address(dstCounter__), 0);
+        (bytes32 packetId, bytes32 root) = sealAndPropose(
+            capacitor,
+            DEFAULT_BATCH_LENGTH
+        );
+        _attestOnDst(
+            address(_b.configs__[index].switchboard__),
+            _b.chainSlug,
+            packetId,
+            0,
+            root,
+            _watcherPrivateKey
+        );
+
+        // dst counter is 0, so the SUB reverts with InvalidAmount() on inbound.
+        // execute() itself must NOT revert: the failure is recorded instead.
+        vm.expectEmit(false, false, false, true);
+        emit ExecutionFailedBytes(
+            msgId,
+            abi.encodeWithSelector(Counter.InvalidAmount.selector)
+        );
+
+        _executePayloadOnDst(
+            _b,
+            ExecutePayloadOnDstParams(
+                packetId,
+                0,
+                msgId,
+                _minMsgGasLimit,
+                bytes32(0),
+                executionFee,
+                root,
+                payload,
+                proof
+            )
+        );
+
+        // destination state untouched, message consumed
+        assertEq(dstCounter__.counter(), 0);
+        assertTrue(_b.socket__.messageExecuted(msgId));
+
+        // retry is blocked by the replay guard
+        vm.expectRevert(SocketDst.MessageAlreadyExecuted.selector);
+        _executePayloadOnDst(
+            _b,
+            ExecutePayloadOnDstParams(
+                packetId,
+                0,
+                msgId,
+                _minMsgGasLimit,
+                bytes32(0),
+                executionFee,
+                root,
+                payload,
+                proof
+            )
+        );
+    }
+
     function testExecuteMessageWithValue() external {
         uint256 amount = 100;
         uint256 msgValue = 100;
